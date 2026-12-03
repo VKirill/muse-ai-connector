@@ -17,7 +17,11 @@ import WebSocket from "ws";
 process.env.MUSE_BRIDGE_HOME = ${JSON.stringify(os.tmpdir())};
 const { connectGateway, defaultSocketFactory } = await import(${JSON.stringify(pathToFileURL(path.join(root, "bridge", "protocol", "gateway.mjs")).href)});
 const server = http.createServer();
-server.on("upgrade", (_req, socket) => socket.end("HTTP/1.1 502 Bad Gateway\\r\\nContent-Length: 0\\r\\n\\r\\n"));
+let dials = 0;
+server.on("upgrade", (_req, socket) => {
+  dials += 1;
+  socket.end("HTTP/1.1 502 Upstream detail\\r\\nContent-Length: 0\\r\\n\\r\\n");
+});
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const port = server.address().port;
 const vm = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
@@ -31,12 +35,15 @@ try {
 }
 await new Promise((r) => setTimeout(r, 300));
 server.close();
+console.log("DIALS " + dials);
 console.log("EXIT clean");
 `;
 
-test("a gateway dial refused with 502 rejects with gateway_dial_failed and does not crash the process", () => {
-  const out = spawnSync(process.execPath, ["--input-type=module", "-e", child], { cwd: root, encoding: "utf8", timeout: 20_000 });
+test("a persistent 502 exhausts the retry budget without crashing or logging the response text", () => {
+  const out = spawnSync(process.execPath, ["--input-type=module", "-e", child], { cwd: root, encoding: "utf8", timeout: 30_000 });
   assert.match(out.stdout, /RESULT gateway_dial_failed gateway dial failed: 502/);
+  assert.match(out.stdout, /DIALS 4/);
   assert.match(out.stdout, /EXIT clean/, `process crashed: ${out.stderr.slice(-400)}`);
+  assert.doesNotMatch(out.stdout + out.stderr, /Upstream detail/);
   assert.equal(out.status, 0);
 });

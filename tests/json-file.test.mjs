@@ -82,6 +82,35 @@ test("updateJson takes over a lock left by a dead process", () => {
   assert.equal(fs.existsSync(`${file}.lock`), false);
 });
 
+test("updateJson retries when the owner releases the lock before the stale check", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "muse-json-"));
+  const file = path.join(dir, "state.json");
+  const lock = `${file}.lock`;
+  writeJsonAtomic(file, { n: 1 });
+  fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+
+  const read = fs.readFileSync;
+  const unlink = fs.unlinkSync;
+  let released = false;
+  let unlinkAttempts = 0;
+  t.mock.method(fs, "readFileSync", (target, ...args) => {
+    if (target === lock && !released) {
+      released = true;
+      unlink(lock);
+    }
+    return read(target, ...args);
+  });
+  t.mock.method(fs, "unlinkSync", (target) => {
+    if (target === lock) unlinkAttempts += 1;
+    return unlink(target);
+  });
+
+  assert.deepEqual(updateJson(file, {}, ({ n }) => ({ n: n + 1 })), { n: 2 });
+  assert.equal(released, true);
+  assert.equal(unlinkAttempts, 1, "only this writer's own lock should be unlinked");
+  assert.equal(fs.existsSync(lock), false);
+});
+
 test("concurrent touch/listAccounts/pickAccount on one registry have zero crashes", { timeout: 120_000 }, async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "muse-json-home-"));
   const workerFile = path.join(home, "account-worker.mjs");

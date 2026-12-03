@@ -408,7 +408,8 @@ function fakeGatewaySocket(dieAfterRequests) {
   return ws;
 }
 
-test("connectGateway reconnects on each call after the socket dies", async () => {
+test("connectGateway retries a transient dial failure during reconnection", async () => {
+  let dials = 0;
   const sockets = [];
   const dieAfter = [1, 2, Number.POSITIVE_INFINITY];
   const gw = await connectGateway({
@@ -417,17 +418,25 @@ test("connectGateway reconnects on each call after the socket dies", async () =>
       String(url).replace(/\/$/, "") === "https://muse.ai"
         ? new Response(flightHtml, { status: 200, headers: { "content-type": "text/html" } })
         : new Response('{"status":"ok"}', { status: 200, headers: { "content-type": "application/json" } }),
-    socketFactory: (url) => {
+    socketFactory: () => {
+      if (++dials === 2) {
+        const failed = Object.assign(new EventTarget(), { readyState: 0, close() {} });
+        queueMicrotask(() => failed.dispatchEvent(new Event("error")));
+        return failed;
+      }
       const socket = fakeGatewaySocket(dieAfter[sockets.length] ?? Number.POSITIVE_INFINITY);
       sockets.push(socket);
       return socket;
     },
   });
-  const first = await gw.request({ method: "GET", path: "/api/ping" });
-  assert.equal(first.status, 200);
-  assert.equal(sockets.length, 2);
-  const second = await gw.request({ method: "GET", path: "/api/ping" });
-  assert.equal(second.status, 200);
-  assert.equal(sockets.length, 3);
-  gw.close();
+  try {
+    const first = await gw.request({ method: "GET", path: "/api/ping" });
+    assert.equal(first.status, 200);
+    assert.equal(dials, 3);
+    const second = await gw.request({ method: "GET", path: "/api/ping" });
+    assert.equal(second.status, 200);
+    assert.equal(dials, 4);
+  } finally {
+    gw.close();
+  }
 });

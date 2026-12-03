@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import zlib from "node:zlib";
 import WebSocket from "ws";
 import { cookieHeader } from "../cookies.mjs";
@@ -266,17 +267,18 @@ function assignmentFromToken(payload, pageCtx) {
   return { vmId, gatewayUrl, authToken, notaryToken, vmName };
 }
 
-async function postApi(fetchImpl, path, cookies, body) {
+async function postApi(fetchImpl, path, cookies, body, signal) {
   const res = await fetchImpl(`${MUSE_ORIGIN}${path}`, {
     method: "POST",
     headers: apiHeaders(cookies),
     body: JSON.stringify(body),
+    signal,
   });
   if (res.status === 401 || res.status === 403) throw authError(res.status);
   return res;
 }
 
-export async function bootstrapHttps({ cookies, fetchImpl = globalThis.fetch } = {}) {
+export async function bootstrapHttps({ cookies, fetchImpl = globalThis.fetch, signal } = {}) {
   const pageHeaders = {
     Accept: "text/html,application/xhtml+xml",
     "User-Agent": CHROME_UA,
@@ -284,7 +286,7 @@ export async function bootstrapHttps({ cookies, fetchImpl = globalThis.fetch } =
   const cookie = cookieHdr(cookies);
   if (cookie) pageHeaders.Cookie = cookie;
 
-  const pageRes = await fetchImpl(`${MUSE_ORIGIN}/`, { method: "GET", headers: pageHeaders });
+  const pageRes = await fetchImpl(`${MUSE_ORIGIN}/`, { method: "GET", headers: pageHeaders, signal });
   if (pageRes.status === 401 || pageRes.status === 403) throw authError(pageRes.status);
   const html = await pageRes.text();
   let ctx = parseBootstrapFromHtml(html);
@@ -301,7 +303,7 @@ export async function bootstrapHttps({ cookies, fetchImpl = globalThis.fetch } =
           force_refresh: true,
         }
       : {};
-    const tokenRes = await postApi(fetchImpl, "/api/hatch/token", cookies, tokenBody);
+    const tokenRes = await postApi(fetchImpl, "/api/hatch/token", cookies, tokenBody, signal);
     ctx = assignmentFromToken(jsonOrThrow(tokenRes, await readJson(tokenRes)), ctx);
   }
 
@@ -315,8 +317,8 @@ export async function bootstrapHttps({ cookies, fetchImpl = globalThis.fetch } =
     vm_id: ctx.vmId,
     retry_count: 0,
     connect_attempt_id: randomUUID(),
-  });
-  await postApi(fetchImpl, "/api/hatch/stateful-sharing", cookies, {});
+  }, signal);
+  await postApi(fetchImpl, "/api/hatch/stateful-sharing", cookies, {}, signal);
 
   return {
     gatewayUrl: DEFAULT_WS,
@@ -341,28 +343,45 @@ export function defaultSocketFactory(url, Socket = WebSocket) {
   return socket;
 }
 
-function dialFailed(status, reason) {
-  const err = new Error(`gateway dial failed: ${status ?? ""} ${reason ?? ""}`.trim());
+function dialFailed(reason, status) {
+  const dialStatus = Number.isInteger(status) && status >= 100 && status <= 599 ? status : undefined;
+  const err = new Error(`gateway dial failed: ${dialStatus ?? reason}`);
   err.code = "gateway_dial_failed";
+  // The generic status field is reserved for account/bootstrap authorization handling.
+  if (dialStatus != null) err.dialStatus = dialStatus;
   return err;
 }
 
-function waitEvent(target, name) {
+const DIAL_RETRY_DELAYS_MS = [1000, 2500, 5000];
+const GATEWAY_CONNECT_TIMEOUT_MS = 20_000;
+
+function isTransientDial(err) {
+  if (err?.code !== "gateway_dial_failed") return false;
+  return err.dialStatus == null || err.dialStatus === 429 || err.dialStatus >= 500;
+}
+
+function waitEvent(target, name, signal) {
+  signal.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const onOk = (ev) => {
-      target.removeEventListener?.("error", onErr);
-      resolve(ev);
-    };
-    const onErr = (ev) => {
+    function finish(fn, value) {
       target.removeEventListener?.(name, onOk);
-      reject(ev?.error ?? ev ?? new Error("WebSocket error"));
-    };
+      target.removeEventListener?.("error", onFailure);
+      target.removeEventListener?.("close", onFailure);
+      signal.removeEventListener("abort", onAbort);
+      fn(value);
+    }
+    const onOk = (ev) => finish(resolve, ev);
+    const onFailure = () => finish(reject, deadSocketError());
+    const onAbort = () => finish(reject, signal.reason);
     target.addEventListener(name, onOk, { once: true });
-    target.addEventListener("error", onErr, { once: true });
+    target.addEventListener("error", onFailure, { once: true });
+    target.addEventListener("close", onFailure, { once: true });
+    signal.addEventListener("abort", onAbort, { once: true });
   });
 }
 
-function waitDial(ws) {
+function waitDial(ws, signal) {
+  signal.throwIfAborted();
   if (ws.readyState === 1) return Promise.resolve();
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -373,24 +392,28 @@ function waitDial(ws) {
       ws.removeEventListener?.("error", onError);
       ws.removeEventListener?.("close", onClose);
       ws.off?.("unexpected-response", onUnexpected);
+      signal.removeEventListener("abort", onAbort);
       fn();
     };
     const onOpen = () => finish(() => resolve());
-    const onError = (ev) => finish(() => reject(dialFailed(undefined, ev?.message ?? ev?.error ?? "error")));
-    const onClose = (ev) => finish(() => reject(dialFailed(ev?.code, ev?.reason)));
-    const onUnexpected = (_req, res) => finish(() => reject(dialFailed(res?.statusCode, res?.statusMessage)));
+    const onError = () => finish(() => reject(dialFailed("socket error")));
+    const onClose = () => finish(() => reject(dialFailed("socket closed")));
+    const onUnexpected = (_req, res) => finish(() => reject(dialFailed("unexpected upgrade response", res?.statusCode)));
+    const onAbort = () => finish(() => reject(signal.reason));
     ws.addEventListener("open", onOpen, { once: true });
     ws.addEventListener("error", onError, { once: true });
     ws.addEventListener("close", onClose, { once: true });
     ws.on?.("unexpected-response", onUnexpected);
+    signal.addEventListener("abort", onAbort, { once: true });
   });
 }
 
-async function handshake(ws) {
-  if (ws.readyState !== 1) await waitDial(ws);
+async function handshake(ws, signal) {
+  if (ws.readyState !== 1) await waitDial(ws, signal);
+  signal.throwIfAborted();
   const hs = createHandshake({ initiator: true });
   ws.send(hs.writeMessage());
-  const msg2 = await waitEvent(ws, "message");
+  const msg2 = await waitEvent(ws, "message", signal);
   hs.readMessage(Buffer.from(msg2.data));
   ws.send(hs.writeMessage());
   process.stderr.write("Noise server identity not verified\n");
@@ -597,10 +620,10 @@ function openTunnel(ws, sendCipher, recvCipher) {
   };
 }
 
-async function openSocket(url, socketFactory) {
+async function openSocket(url, socketFactory, signal) {
   const ws = socketFactory ? socketFactory(url) : defaultSocketFactory(url);
   try {
-    const [sendCipher, recvCipher] = await handshake(ws);
+    const [sendCipher, recvCipher] = await handshake(ws, signal);
     return openTunnel(ws, sendCipher, recvCipher);
   } catch (err) {
     // ws emits "closed before the connection was established" as an 'error' when a
@@ -608,7 +631,8 @@ async function openSocket(url, socketFactory) {
     ws.on?.("error", () => {});
     ws.addEventListener?.("error", () => {});
     try {
-      ws.close();
+      if (signal.aborted && typeof ws.terminate === "function") ws.terminate();
+      else ws.close();
     } catch {
       /* ignore */
     }
@@ -617,13 +641,37 @@ async function openSocket(url, socketFactory) {
 }
 
 /**
- * @param {{ cookies: object[], fetchImpl?: typeof fetch, socketFactory?: (url: string) => WebSocket }} opts
+ * @param {{ cookies: object[], fetchImpl?: typeof fetch, socketFactory?: (url: string) => WebSocket, connectTimeoutMs?: number }} opts
  */
-export async function connectGateway({ cookies, fetchImpl, socketFactory } = {}) {
+export async function connectGateway({ cookies, fetchImpl, socketFactory, connectTimeoutMs = GATEWAY_CONNECT_TIMEOUT_MS } = {}) {
   let tunnel = null;
 
   async function connect() {
-    const ctx = await bootstrapHttps({ cookies, fetchImpl });
+    const deadline = new AbortController();
+    const { signal } = deadline;
+    const timer = setTimeout(() => deadline.abort(dialFailed("connection deadline exceeded")), connectTimeoutMs);
+    try {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await connectOnce(signal);
+        } catch (err) {
+          if (signal.aborted || attempt >= DIAL_RETRY_DELAYS_MS.length || !isTransientDial(err)) throw err;
+          const detail = err.dialStatus == null ? "socket failure" : `HTTP ${err.dialStatus}`;
+          process.stderr.write(`gateway dial failed (${detail}); retry ${attempt + 1}/${DIAL_RETRY_DELAYS_MS.length}\n`);
+          await delay(DIAL_RETRY_DELAYS_MS[attempt], undefined, { signal });
+        }
+      }
+    } catch (err) {
+      signal.throwIfAborted();
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function connectOnce(signal) {
+    const ctx = await bootstrapHttps({ cookies, fetchImpl, signal });
+    signal.throwIfAborted();
     const url = buildGatewayUrl({
       base: ctx.gatewayUrl,
       vmId: ctx.vmId,
@@ -632,8 +680,7 @@ export async function connectGateway({ cookies, fetchImpl, socketFactory } = {})
       requestId: randomUUID(),
       notaryToken: ctx.notaryToken,
     });
-    tunnel = await openSocket(url, socketFactory);
-    return tunnel;
+    return openSocket(url, socketFactory, signal);
   }
 
   async function reconnect() {
