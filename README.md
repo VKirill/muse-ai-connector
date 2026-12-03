@@ -89,14 +89,15 @@ BB chat ──ACP──▶ muse-acp (on the BB machine)
 
 - **The API transport is the default.** The connector bootstraps over HTTPS with the account's
   cookies, opens the Noise-encrypted WebSocket to the VM and sends/receives chat inside it.
-  No Chrome is needed per message.
+  No Chrome is needed per message. Temporary WebSocket dial failures are retried within a
+  20-second connection budget. An upgrade rejection does not mark the account as signed out.
 - **Chrome is the sign-in and fallback transport.** Adding or refreshing an account drives a real
   Chromium browser (`playwright-core`) with a per-account persistent profile: `MUSE_BROWSER_PATH`
   if set, otherwise Google Chrome (channel `chrome`), otherwise ego lite on macOS
   (`/Applications/ego lite.app` or `~/Applications/ego lite.app`, launched with its own
   per-account profile and `--skip-onboarding`, never your main ego lite profile). The fallback
   reads the page's `hatch-chat-cache` IndexedDB (schemaVersion 4 is checked) and the page busy
-  signal. Missing cookies or HTTP 401/403 on the API path fall back to Chrome.
+  signal. Missing cookies or an authentication rejection during HTTPS bootstrap fall back to Chrome.
 - **The BB host runs the ACP agent.** BB launches `muse-acp` (via the runtime shim at
   `~/.muse-bridge/bin/muse-acp`, or the **Agent command** plugin setting). It speaks ACP on stdio,
   maps each BB session to a Muse side chat, and executes Muse's tool calls on the machine.
@@ -390,13 +391,14 @@ accepts `dir:<path>` as a source for local installs.
 
 - **API-транспорт — по умолчанию.** Коннектор по кукам аккаунта проходит HTTPS-бутстрап, открывает
   зашифрованный Noise WebSocket к VM и гоняет чат внутри него. Chrome на каждое сообщение не нужен.
+  При временных сбоях коннектор повторяет подключение в пределах 20 секунд. Отказ шлюза не меняет статус входа в аккаунт.
 - **Chrome — вход и запасной транспорт.** Добавление и обновление аккаунта управляет настоящим
   Chromium-браузером (`playwright-core`) с постоянным профилем на аккаунт: `MUSE_BROWSER_PATH`, если
   задан, иначе Google Chrome (канал `chrome`), иначе ego lite на macOS (`/Applications/ego lite.app`
   или `~/Applications/ego lite.app`, со своим профилем на аккаунт и `--skip-onboarding`, основной
   профиль ego lite не трогается). Запасной путь читает
-  IndexedDB `hatch-chat-cache` страницы (проверяется schemaVersion 4) и признак занятости. Нет кук
-  или HTTP 401/403 на API-пути — переход на Chrome.
+  IndexedDB `hatch-chat-cache` страницы (проверяется schemaVersion 4) и признак занятости. Если нет кук
+  или Muse отклоняет вход при подготовке HTTPS-подключения, коннектор переходит на Chrome.
 - **Хост BB запускает ACP-агента.** BB стартует `muse-acp` (через шим `~/.muse-bridge/bin/muse-acp`
   или настройку **Agent command**). Агент говорит ACP по stdio, связывает сессию BB с боковым чатом
   Muse и выполняет вызовы инструментов на машине.
