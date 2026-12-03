@@ -188,6 +188,12 @@ its final answer with a `[[done]]` line.
   Muse has no reasoning knob: BB reasoning levels are accepted so the composer does not fail,
   and the agent ignores them.
 
+### Muse connectors: Gmail and Plaid
+
+This BB plugin does not set up or manage Meta’s built-in Muse connectors, such as Gmail or Plaid. The plugin’s Gmail support for automatic sign-in only retrieves Muse login codes; it does not give the chat access to your inbox.
+
+If a trusted MCP server for the service is already connected to your BB chat, select **Muse Spark** and ask it to use the tools that server provides. That is separate from linking the service in Muse.
+
 ## CLI reference
 
 ```sh
@@ -491,6 +497,12 @@ musebridge accounts set <id> --max-parallel <n>
   новые картинки в `<workspace>/muse-images/` и отдаёт каждую в виде Markdown-ссылки на
   изображение. У Muse нет переключателя рассуждения: уровни BB принимаются, чтобы композитор не
   падал, и агент их игнорирует.
+
+#### Коннекторы Muse: Gmail и Plaid
+
+Плагин BB не настраивает встроенные коннекторы Muse от Meta, например Gmail и Plaid. При автоматическом входе плагин получает из Gmail только коды входа в Muse. У чата не появляется доступ к почте.
+
+Если к чату BB уже подключён доверенный MCP-сервер для нужного сервиса, выберите **Muse Spark** и попросите его использовать инструменты этого сервера. Это не то же самое, что подключить сервис в Muse.
 
 ### Справка по CLI
 
