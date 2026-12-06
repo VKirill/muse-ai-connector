@@ -62,3 +62,11 @@ test("side nav has its own padding and a hairline border, top row at <=720px", (
   assert.match(narrow, /flex-direction\s*:\s*row/);
   assert.match(narrow, /border-bottom\s*:\s*1px solid var\(--muse-hairline\)/);
 });
+
+test("accounts page renders account cards as a responsive tile grid", () => {
+  const grid = block(".muse-accounts-grid");
+  assert.match(grid, /display\s*:\s*grid/);
+  assert.match(grid, /grid-template-columns\s*:\s*repeat\(auto-fill,\s*minmax\(/);
+  assert.match(tsx, /className="muse-accounts-grid"/);
+  assert.match(tsx, /className="muse-card muse-account-tile"/);
+});

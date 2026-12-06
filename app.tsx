@@ -317,66 +317,14 @@ function AccountLimitCard({
   const signedOutAnywhere = account.machines.some((m) => m.account.status === "signed_out");
   const cardBusy = busy || reloginRunning;
   return (
-    <div className="muse-card">
-      <div className="muse-card-head">
+    <div className="muse-card muse-account-tile">
+      <div className="muse-tile-head">
         <div className="muse-account-meta">
           <div className="muse-account-name">
-            <span>{account.label}</span>
+            <span className="muse-account-label" title={account.label}>{account.label}</span>
             <span className={pill.className}>{pill.label}</span>
           </div>
-          <span className="muse-muted">{account.id}</span>
-        </div>
-        <div className="muse-card-actions">
-          <button
-            type="button"
-            className={signedOutAnywhere ? "muse-btn muse-btn-accent" : "muse-btn"}
-            disabled={cardBusy || !reloginHost}
-            title={!reloginHost ? t("noChromeMachine") : undefined}
-            onClick={() => {
-              if (!reloginHost) return;
-              setReloginRunning(true);
-              setReloginNotice(null);
-              onRelogin(reloginHost.hostId, account.id).then(
-                (r) => {
-                  setReloginNotice(reloginSummary(r.synced, r.hosts));
-                  setReloginRunning(false);
-                },
-                (e) => {
-                  setReloginNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
-                  setReloginRunning(false);
-                },
-              );
-            }}
-          >
-            {t("signInAgain")}
-          </button>
-          <button
-            type="button"
-            className="muse-btn muse-btn-compact"
-            disabled={cardBusy || !actionHost}
-            onClick={() => actionHost && onCheck(actionHost.hostId, account.id)}
-          >
-            {t("check")}
-          </button>
-          <button
-            type="button"
-            className="muse-btn muse-btn-compact"
-            disabled={cardBusy || !actionHost}
-            onClick={() => actionHost && onSync(actionHost.hostId, account.id)}
-          >
-            {t("copyToAll")}
-          </button>
-          <button
-            type="button"
-            className="muse-btn muse-btn-compact muse-btn-danger"
-            disabled={cardBusy || !actionHost}
-            onClick={() => {
-              setPurge(false);
-              setConfirming(true);
-            }}
-          >
-            {t("remove")}
-          </button>
+          <span className="muse-muted muse-account-id" title={account.id}>{account.id}</span>
         </div>
       </div>
       {reloginRunning ? (
@@ -416,7 +364,7 @@ function AccountLimitCard({
       ) : null}
       <AccountMeter usage={usage} loading={loading} onRetry={onRetry} />
       <div className="muse-divider" />
-      <div className="muse-muted">
+      <div className="muse-muted muse-tile-meta">
         {account.max ? t("usageParallel", { n: String(account.max) }) : ""}
         {account.max ? " · " : ""}
         {lastUsedLabel(account.lastUsedAt)}
@@ -431,6 +379,58 @@ function AccountLimitCard({
             </span>
           );
         })}
+      </div>
+      <div className="muse-card-actions muse-tile-footer">
+        <button
+          type="button"
+          className={signedOutAnywhere ? "muse-btn muse-btn-compact muse-btn-accent" : "muse-btn muse-btn-compact"}
+          disabled={cardBusy || !reloginHost}
+          title={!reloginHost ? t("noChromeMachine") : undefined}
+          onClick={() => {
+            if (!reloginHost) return;
+            setReloginRunning(true);
+            setReloginNotice(null);
+            onRelogin(reloginHost.hostId, account.id).then(
+              (r) => {
+                setReloginNotice(reloginSummary(r.synced, r.hosts));
+                setReloginRunning(false);
+              },
+              (e) => {
+                setReloginNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
+                setReloginRunning(false);
+              },
+            );
+          }}
+        >
+          {t("signInAgain")}
+        </button>
+        <button
+          type="button"
+          className="muse-btn muse-btn-compact"
+          disabled={cardBusy || !actionHost}
+          onClick={() => actionHost && onCheck(actionHost.hostId, account.id)}
+        >
+          {t("check")}
+        </button>
+        <button
+          type="button"
+          className="muse-btn muse-btn-compact"
+          disabled={cardBusy || !actionHost}
+          onClick={() => actionHost && onSync(actionHost.hostId, account.id)}
+        >
+          {t("copyToAll")}
+        </button>
+        <button
+          type="button"
+          className="muse-btn muse-btn-compact muse-btn-danger"
+          disabled={cardBusy || !actionHost}
+          onClick={() => {
+            setPurge(false);
+            setConfirming(true);
+          }}
+        >
+          {t("remove")}
+        </button>
       </div>
     </div>
   );
@@ -656,21 +656,25 @@ function AccountsPage({
         </div>
       ) : null}
       {accounts.length === 0 ? <div className="muse-muted">{t("emptyAccounts")}</div> : null}
-      {accounts.map((account) => (
-        <AccountLimitCard
-          key={account.id}
-          account={account}
-          hosts={hosts}
-          usage={byId.get(account.id)}
-          loading={loading}
-          busy={busy}
-          onCheck={onCheck}
-          onSync={onSync}
-          onRemove={onRemove}
-          onRelogin={onRelogin}
-          onRetry={loadUsage}
-        />
-      ))}
+      {accounts.length > 0 ? (
+        <div className="muse-accounts-grid">
+          {accounts.map((account) => (
+            <AccountLimitCard
+              key={account.id}
+              account={account}
+              hosts={hosts}
+              usage={byId.get(account.id)}
+              loading={loading}
+              busy={busy}
+              onCheck={onCheck}
+              onSync={onSync}
+              onRemove={onRemove}
+              onRelogin={onRelogin}
+              onRetry={loadUsage}
+            />
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }
