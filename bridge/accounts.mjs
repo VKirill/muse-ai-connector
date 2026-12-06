@@ -45,7 +45,7 @@ function slotPath(id, n) {
 }
 
 function emptyRegistry() {
-  return { version: 1, accounts: [] };
+  return { version: 1, cursor: 0, accounts: [] };
 }
 
 function saveRegistry(registry) {
@@ -95,7 +95,8 @@ function migrateDefaultIfNeeded() {
 
 function normalizeRegistry(parsed) {
   if (!parsed || !Array.isArray(parsed.accounts)) return emptyRegistry();
-  return { version: 1, accounts: parsed.accounts };
+  const cursor = Number.isInteger(parsed.cursor) && parsed.cursor >= 0 ? parsed.cursor : 0;
+  return { version: 1, cursor, accounts: parsed.accounts };
 }
 
 function loadRegistry() {
@@ -235,6 +236,7 @@ export function removeAccount(id, { purge = false } = {}) {
   updateRegistry((registry) => {
     requireAccount(registry, id);
     registry.accounts = registry.accounts.filter((a) => a.id !== id);
+    registry.cursor = registry.accounts.length > 0 ? registry.cursor % registry.accounts.length : 0;
     return registry;
   });
   for (const { file } of slotLockFiles(id)) {
@@ -359,31 +361,74 @@ export function acquire(id, { owner } = {}) {
 }
 
 /**
+ * Returns the ID of the account that will be picked next in round-robin rotation
+ * without advancing the cursor.
+ * @returns {string | null}
+ */
+export function nextRotationAccountId() {
+  const registry = loadRegistry();
+  const total = registry.accounts.length;
+  if (total === 0) return null;
+  const signedIn = registry.accounts.filter((a) => a.status === "signed_in" && !isLocked(a.id));
+  const unknown = registry.accounts.filter((a) => a.status === "unknown" && !isLocked(a.id));
+  const pool = signedIn.length > 0 ? signedIn : unknown;
+  if (pool.length === 0) return null;
+  const minBusy = Math.min(...pool.map((a) => busySlots(a.id)));
+  const eligible = new Set(pool.filter((a) => busySlots(a.id) === minBusy).map((a) => a.id));
+  const start = registry.cursor % total;
+  for (let offset = 0; offset < total; offset++) {
+    const idx = (start + offset) % total;
+    if (eligible.has(registry.accounts[idx].id)) return registry.accounts[idx].id;
+  }
+  return null;
+}
+
+/**
+ * Picks the next available Muse account in strict atomic round-robin order
+ * (preferring the fewest busy slots first, then advancing the persisted cursor).
+ * When `prefer` is given and available, returns that account without advancing the cursor.
  * @param {{ prefer?: string }} [opts]
  * @returns {Account}
  */
 export function pickAccount({ prefer } = {}) {
-  const accounts = listAccounts();
-  if (prefer) {
-    const preferred = accounts.find((a) => a.id === prefer);
-    if (preferred && preferred.status === "signed_in" && !isLocked(preferred.id)) return preferred;
-  }
-  const signedIn = accounts.filter((a) => a.status === "signed_in");
-  const unknown = accounts.filter((a) => a.status === "unknown");
-  const candidates = [...signedIn, ...unknown];
-  if (candidates.length === 0) {
-    throw codedError("no_signed_in_account", "No signed-in Muse account");
-  }
-  const freeSigned = signedIn.filter((a) => !isLocked(a.id));
-  const freeUnknown = unknown.filter((a) => !isLocked(a.id));
-  const pool = freeSigned.length > 0 ? freeSigned : freeUnknown;
-  if (pool.length === 0) {
-    throw codedError("no_free_account", "All Muse accounts are busy");
-  }
-  pool.sort(
-    (a, b) =>
-      busySlots(a.id) - busySlots(b.id) ||
-      String(a.lastUsedAt ?? "").localeCompare(String(b.lastUsedAt ?? "")),
-  );
-  return pool[0];
+  let picked = null;
+  updateRegistry((registry) => {
+    const accounts = registry.accounts;
+    if (prefer) {
+      const preferred = accounts.find((a) => a.id === prefer);
+      if (preferred && preferred.status === "signed_in" && !isLocked(preferred.id)) {
+        picked = { ...preferred };
+        return registry;
+      }
+    }
+    const signedIn = accounts.filter((a) => a.status === "signed_in");
+    const unknown = accounts.filter((a) => a.status === "unknown");
+    if (signedIn.length + unknown.length === 0) {
+      throw codedError("no_signed_in_account", "No signed-in Muse account");
+    }
+    const freeSigned = signedIn.filter((a) => !isLocked(a.id));
+    const freeUnknown = unknown.filter((a) => !isLocked(a.id));
+    const pool = freeSigned.length > 0 ? freeSigned : freeUnknown;
+    if (pool.length === 0) {
+      throw codedError("no_free_account", "All Muse accounts are busy");
+    }
+    const minBusy = Math.min(...pool.map((a) => busySlots(a.id)));
+    const eligible = new Set(pool.filter((a) => busySlots(a.id) === minBusy).map((a) => a.id));
+    const total = accounts.length;
+    const start = (Number.isInteger(registry.cursor) && registry.cursor >= 0 ? registry.cursor : 0) % total;
+    let chosenIndex = -1;
+    for (let offset = 0; offset < total; offset++) {
+      const idx = (start + offset) % total;
+      if (eligible.has(accounts[idx].id)) {
+        chosenIndex = idx;
+        break;
+      }
+    }
+    const chosen = accounts[chosenIndex];
+    registry.cursor = (chosenIndex + 1) % total;
+    chosen.lastUsedAt = nowIso();
+    picked = { ...chosen };
+    return registry;
+  });
+  return picked;
 }

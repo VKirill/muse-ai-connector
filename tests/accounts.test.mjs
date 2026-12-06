@@ -11,6 +11,7 @@ import {
   addAccount,
   isLocked,
   listAccounts,
+  nextRotationAccountId,
   pickAccount,
   removeAccount,
   setMaxParallel,
@@ -101,6 +102,36 @@ test("pickAccount returns the signed-in unlocked account with the oldest lastUse
     assert.equal(picked.id, older.id);
     touch(older.id);
     assert.equal(pickAccount().id, newer.id);
+  });
+});
+
+test("pickAccount rotates strictly round-robin across accounts and skips signed_out", () => {
+  withHome(() => {
+    const a = addAccount("Acc1");
+    const b = addAccount("Acc2");
+    const c = addAccount("Acc3");
+    const d = addAccount("Acc4");
+    setStatus(a.id, "signed_in");
+    setStatus(b.id, "signed_out");
+    setStatus(c.id, "signed_in");
+    setStatus(d.id, "signed_in");
+
+    assert.equal(nextRotationAccountId(), a.id);
+    const order = [
+      pickAccount().id,
+      pickAccount().id,
+      pickAccount().id,
+      pickAccount().id,
+      pickAccount().id,
+      pickAccount().id,
+    ];
+    assert.deepEqual(order, [a.id, c.id, d.id, a.id, c.id, d.id]);
+    // prefer keeps an existing thread pinned without advancing the cursor
+    assert.equal(nextRotationAccountId(), a.id);
+    assert.equal(pickAccount({ prefer: c.id }).id, c.id);
+    assert.equal(nextRotationAccountId(), a.id);
+    assert.equal(pickAccount().id, a.id);
+    assert.equal(pickAccount().id, c.id);
   });
 });
 
